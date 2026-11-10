@@ -6,9 +6,15 @@ O servidor recebe chaves públicas e encaminha frames cifrados. As chaves AES e 
 
 ## Comece por aqui
 
+- [Leitura rápida do código e mapa dos requisitos](docs/leitura_do_codigo.md)
+
 - [Guia da Pessoa 1: servidor, rede e autenticação](docs/estudo_pessoa_1.md)
 - [Guia da Pessoa 2: cliente e criptografia E2E](docs/estudo_pessoa_2.md)
 - [Roteiro da apresentação e demonstrações](docs/apresentacao.md)
+- [Apresentação final com notas de fala](docs/apresentacao-final.pptx)
+- [Apresentação final em PDF](docs/apresentacao-final.pdf)
+- [Roteiro separado para a dupla em Word](docs/roteiro-dupla.docx)
+- [Servidor remoto via Tailscale: conexão e administração](docs/servidor_remoto.md)
 - [Especificação do protocolo e decisões sobre o enunciado](docs/protocolo.md)
 - [Testes e resultados de validação](docs/testes.md)
 
