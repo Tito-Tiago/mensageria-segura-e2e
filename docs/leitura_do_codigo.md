@@ -2,6 +2,82 @@
 
 O projeto tem três partes: o terminal recebe comandos, o cliente protege as mensagens e o servidor encaminha os bytes cifrados. Comece pelo caminho de uma mensagem; depois estude os detalhes do registro e do formato binário.
 
+## Como executar o projeto
+
+Este exemplo usa três terminais no mesmo computador: um para o servidor e dois para os clientes. O projeto foi validado com Python 3.12 no Linux. Execute os comandos a partir da pasta do projeto.
+
+### 1. Preparar o ambiente
+
+No primeiro terminal, entre na pasta e instale as dependências:
+
+```bash
+cd "/home/tiago/Documents/trabalho segurança"
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+```
+
+### 2. Gerar o certificado
+
+Se os arquivos `certs/server.key` e `certs/server.crt` ainda não existirem, gere-os uma vez:
+
+```bash
+.venv/bin/python -m scripts.gerar_certificado
+```
+
+O script não sobrescreve uma identidade existente. A chave `server.key` é privada; o certificado `server.crt` é público e deve ser distribuído aos clientes por um canal confiável.
+
+### 3. Iniciar o servidor
+
+No primeiro terminal, execute e deixe o servidor aberto:
+
+```bash
+.venv/bin/python -m src.server.main
+```
+
+Por padrão, ele escuta em `127.0.0.1:8888` e aceita até 20 conexões.
+
+### 4. Abrir dois clientes
+
+Abra um segundo terminal, entre na pasta do projeto e inicie o primeiro cliente:
+
+```bash
+cd "/home/tiago/Documents/trabalho segurança"
+.venv/bin/python -m src.client.main
+```
+
+Repita os mesmos comandos em um terceiro terminal para iniciar o segundo cliente. Cada um mostrará seu UUID e avisará quando outro cliente entrar.
+
+### 5. Trocar mensagens
+
+No primeiro cliente, liste os participantes e selecione o outro:
+
+```text
+/peers
+/to 1
+Olá, esta é uma mensagem segura!
+```
+
+A mensagem aparecerá no terminal do destinatário. Para responder, use `/peers` e `/to 1` também no segundo cliente e digite a resposta. Com mais de dois clientes, confira o UUID exibido por `/peers`: os números podem ser diferentes em cada cliente.
+
+Também é possível enviar diretamente com `/send NUMERO_OU_UUID TEXTO`. Use `/help` para ver os comandos, `/id` para mostrar seu UUID e `/quit` para sair. Encerre o servidor com `Ctrl+C` no terminal dele.
+
+### 6. Executar as demonstrações e os testes
+
+Para demonstrar troca E2E, adulteração, replay, framing, reconexão e pinning, execute na pasta do projeto:
+
+```bash
+.venv/bin/python -m scripts.demonstrar_falhas
+```
+
+A demonstração cria seu próprio servidor e clientes locais. Para rodar também a suíte de testes, instale as dependências de desenvolvimento e execute:
+
+```bash
+.venv/bin/python -m pip install -r requirements-dev.txt
+.venv/bin/python -m pytest -q
+```
+
+Para conectar computadores diferentes, consulte o [guia do servidor remoto](servidor_remoto.md).
+
 ## 1. Enviar uma mensagem
 
 Leia nesta ordem:

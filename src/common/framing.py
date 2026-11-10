@@ -16,6 +16,7 @@ async def read_frame(reader, *, timeout=FRAME_TIMEOUT):
     try:
         async with asyncio.timeout(timeout):
             header = first + await reader.readexactly(3)
+            # O prefixo de quatro bytes informa o tamanho do corpo seguinte.
             size = struct.unpack('!I', header)[0]
             if not 2 <= size <= MAX_FRAME:
                 raise ProtocolError('framing inválido')
@@ -27,6 +28,7 @@ async def read_frame(reader, *, timeout=FRAME_TIMEOUT):
 async def write_frame(writer, body, lock):
     if not 2 <= len(body) <= MAX_FRAME:
         raise ProtocolError('framing inválido')
+    # O lock impede que escritas simultâneas misturem seus bytes.
     async with lock:
         writer.write(struct.pack('!I', len(body)) + body)
         # Também limita o tempo de espera por um destinatário lento.

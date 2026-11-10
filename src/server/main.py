@@ -33,7 +33,9 @@ class RelayServer:
             raise ValueError('max_clients deve ser positivo')
         self.identity = identity
         self.max_clients = max_clients
+        # Cada sessão guarda dados de roteamento, não chaves AES dos clientes.
         self.sessions = {}
+        # Protege a lista durante entrada, saída e anúncios de clientes.
         self.membership_lock = asyncio.Lock()
         self.connections = set()
         self.tasks = set()
@@ -90,11 +92,13 @@ class RelayServer:
         async with self.membership_lock:
             if client_id in self.sessions:
                 raise ProtocolError('UUID já conectado')
+            # WELCOME autentica o servidor antes dos anúncios de outros clientes.
             await write_frame(writer, pack(Kind.WELCOME, self.identity.welcome(client_id, public, salt)),
                               session.write_lock)
             existing = list(self.sessions.values())
             self.sessions[client_id] = session
             for peer in existing:
+                # Os dois clientes precisam do mesmo salt para derivar suas chaves.
                 pair_salt = os.urandom(16)
                 # O novo cliente aprende o peer antes que esse peer possa enviar para ele.
                 await self.notify(session, Kind.PEER, PEER_INFO.pack(peer.client_id, peer.public_key, pair_salt))
@@ -104,6 +108,7 @@ class RelayServer:
 
     async def relay(self, session, payload):
         _, sender, recipient, _, _ = parse_e2e(payload)
+        # A conexão só pode encaminhar mensagens com seu próprio UUID.
         if sender != session.client_id:
             raise ProtocolError('remetente incompatível com conexão')
         peer = self.sessions.get(recipient)
@@ -111,6 +116,7 @@ class RelayServer:
             await self.send_control(session, Kind.ERROR, b'destinatario indisponivel')
             return
         try:
+            # Encaminha o corpo cifrado sem ter acesso ao texto da conversa.
             await write_frame(peer.writer, pack(Kind.E2E, payload), peer.write_lock)
             LOG.info('encaminhado client_id=%s bytes=%d', sender.hex(), len(payload))
         except (ConnectionError, OSError, TimeoutError):
@@ -121,6 +127,7 @@ class RelayServer:
         if self.closing:
             writer.transport.abort()
             return
+        # Conta também conexões aceitas que ainda não concluíram o registro.
         if len(self.connections) >= self.max_clients:
             writer.close()
             await writer.wait_closed()
@@ -133,6 +140,7 @@ class RelayServer:
             session = await self.register(reader, writer)
             while True:
                 kind, payload = unpack(await read_frame(reader))
+                # Após o registro, o cliente só envia frames de conversa.
                 if kind != Kind.E2E:
                     raise ProtocolError('tipo não permitido após registro')
                 await self.relay(session, payload)

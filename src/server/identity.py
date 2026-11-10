@@ -23,6 +23,7 @@ def public_der(key):
 
 
 def context_id(client_id, public_key, salt):
+    # Associa os controles à conexão atual, inclusive após reconexão do UUID.
     return hashlib.sha256(b'TP3-session-v1\0' + client_id + public_key + salt).digest()
 
 
@@ -113,6 +114,7 @@ def verify_control(server_key, kind, payload, recipient, context, last_seq):
     target, received_context, seq = CONTROL_HEADER.unpack_from(payload)
     if target != recipient or received_context != context:
         raise ProtocolError('controle de outra sessão')
+    # Controles antigos não podem ser aplicados novamente.
     if seq <= last_seq:
         raise ProtocolError('replay administrativo rejeitado')
     data, end = decode_blob(payload, CONTROL_HEADER.size)

@@ -14,9 +14,11 @@ HELP = ('/peers: listar | /to NUMERO_OU_UUID: escolher | /send NUMERO_OU_UUID TE
 
 
 def select_peer(client, value):
+    # A lista ordenada deve ser a mesma exibida pelo comando /peers.
     peers = sorted(client.peers)
     try:
         if value.isdecimal():
+            # A interface começa em 1; os índices da lista começam em 0.
             index = int(value) - 1
             if not 0 <= index < len(peers):
                 raise ValueError
@@ -30,6 +32,7 @@ def select_peer(client, value):
 
 
 async def display_messages(client):
+    # Esta tarefa exibe mensagens mesmo enquanto o usuário digita.
     while True:
         message = await client.messages.get()
         print(f'\n[{uuid.UUID(bytes=message.sender_id)}] {message.text}', flush=True)
@@ -49,6 +52,7 @@ async def read_terminal_line(stdin, disconnected):
     """Espera uma linha ou a queda do servidor, sem deixar leitura pendente."""
     line_task = asyncio.create_task(stdin.readline())
     try:
+        # Sai assim que houver entrada ou a conexão for encerrada.
         done, _ = await asyncio.wait(
             [line_task, disconnected], return_when=asyncio.FIRST_COMPLETED)
         if disconnected in done:
@@ -73,9 +77,11 @@ async def execute_command(client, line, selected):
         for index, peer in enumerate(sorted(client.peers), 1):
             print(f'{index}: {uuid.UUID(bytes=peer)}')
     elif line.startswith('/to '):
+        # Guarda o destinatário para as próximas linhas de texto.
         selected = select_peer(client, line[4:].strip())
         print(f'Destinatário: {uuid.UUID(bytes=selected)}')
     elif line.startswith('/send '):
+        # Divide em até três partes para preservar os espaços da mensagem.
         parts = line.split(' ', 2)
         if len(parts) != 3:
             raise ProtocolError('use /send NUMERO_OU_UUID TEXTO')
@@ -105,6 +111,7 @@ async def run(args):
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(
             lambda: asyncio.StreamReaderProtocol(stdin), sys.stdin)
         disconnected = asyncio.create_task(client.closed.wait())
+        # Interface, avisos e detecção de desconexão rodam em paralelo.
         tasks = [asyncio.create_task(display_messages(client)),
                  asyncio.create_task(display_events(client)), disconnected]
         selected = None
@@ -119,6 +126,7 @@ async def run(args):
                 reason = str(exc) if isinstance(exc, ProtocolError) else 'falha de conexão'
                 print(f'Aviso: {reason}', flush=True)
     finally:
+        # Encerra as tarefas de interface antes de fechar a conexão.
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)

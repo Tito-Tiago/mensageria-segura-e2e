@@ -26,12 +26,15 @@ def derive_peer_keys(private_key, own_id, peer_id, peer_public, salt):
         secret = private_key.exchange(X25519PublicKey.from_public_bytes(peer_public))
     except ValueError as exc:
         raise ProtocolError('chave X25519 inválida') from exc
+    # HKDF-Extract: mistura o segredo compartilhado com o salt do par.
     extract = hmac.HMAC(salt, hashes.SHA256())
     extract.update(secret)
     prk = extract.finalize()
+    # HKDF-Expand separa as chaves usadas em cada sentido da conversa.
     a2b = HKDFExpand(algorithm=hashes.SHA256(), length=16, info=b'A2B').derive(prk)
     b2a = HKDFExpand(algorithm=hashes.SHA256(), length=16, info=b'B2A').derive(prk)
     # Z e PRK não são guardados no estado do cliente nem registrados em logs.
+    # O menor UUID representa A para que os dois lados concordem nas direções.
     return (a2b, b2a) if own_id < peer_id else (b2a, a2b)
 
 
@@ -42,6 +45,7 @@ class PeerCipher:
     key_send: bytes = field(repr=False)
     key_recv: bytes = field(repr=False)
     iv_send: bytes = field(default_factory=lambda: os.urandom(4), repr=False)
+    # O prefixo recebido é aprendido no primeiro frame autenticado.
     iv_recv: bytes | None = field(default=None, repr=False)
     seq_send: int = 0
     seq_recv: int = -1

@@ -8,6 +8,7 @@ from src.common.framing import ProtocolError
 VERSION = 1
 MAX_PLAINTEXT = 4096
 MAX_SEQ = (1 << 64) - 1
+# Nonce, remetente, destinatário e contador; o ciphertext e a tag vêm depois.
 E2E_HEADER = struct.Struct('!12s16s16sQ')
 CONTROL_HEADER = struct.Struct('!16s32sQ')  # destino, contexto da conexão, seq
 REGISTER = struct.Struct('!16s32s')
@@ -15,6 +16,7 @@ PEER_INFO = struct.Struct('!16s32s16s')  # UUID, X25519 raw, salt do par
 
 
 class Kind(IntEnum):
+    # O tipo indica como interpretar o conteúdo do envelope.
     REGISTER = 1
     WELCOME = 2
     PEER = 3
@@ -28,6 +30,7 @@ def pack(kind, payload):
 
 
 def unpack(body):
+    # Os dois primeiros bytes identificam versão e tipo da mensagem.
     if len(body) < 2 or body[0] != VERSION:
         raise ProtocolError('versão ou envelope inválido')
     try:
@@ -46,6 +49,7 @@ def validate_id(raw):
 
 
 def encode_blob(data):
+    # Campos de tamanho variável usam dois bytes para indicar seu comprimento.
     if len(data) > 65535:
         raise ProtocolError('campo excede limite')
     return struct.pack('!H', len(data)) + data
@@ -62,6 +66,7 @@ def decode_blob(data, offset=0):
 
 
 def parse_e2e(payload):
+    # O tamanho inclui cabeçalho, texto cifrado e tag GCM de 16 bytes.
     if not E2E_HEADER.size + 16 <= len(payload) <= E2E_HEADER.size + 16 + MAX_PLAINTEXT:
         raise ProtocolError('tamanho E2E inválido')
     nonce, sender, recipient, seq = E2E_HEADER.unpack_from(payload)
@@ -69,10 +74,12 @@ def parse_e2e(payload):
     validate_id(recipient)
     if sender == recipient:
         raise ProtocolError('destinatário igual ao remetente')
+    # Os últimos oito bytes do nonce devem conter o mesmo contador do frame.
     if nonce[4:] != seq.to_bytes(8, 'big'):
         raise ProtocolError('nonce incompatível com contador')
     return nonce, sender, recipient, seq, payload[E2E_HEADER.size:]
 
 
 def aad(sender, recipient, seq):
+    # Estes campos ficam visíveis, mas sua integridade é protegida pelo GCM.
     return sender + recipient + seq.to_bytes(8, 'big')

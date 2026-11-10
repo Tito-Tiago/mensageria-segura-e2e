@@ -30,6 +30,7 @@ class PeerDirectory:
     def clear(self):
         self.entries.clear()
         self.public_keys.clear()
+        # Descarta a referência à chave privada da conexão encerrada.
         self.private_key = None
         self.changed.set()
 

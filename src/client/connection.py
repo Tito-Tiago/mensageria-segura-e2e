@@ -26,6 +26,7 @@ class SecureClient:
         self.writer = None
         self.receiver = None
         self.write_lock = asyncio.Lock()
+        # As filas separam mensagens recebidas dos avisos para a interface.
         self.messages = asyncio.Queue(maxsize=100)
         self.events = asyncio.Queue(maxsize=100)
         self.closed = asyncio.Event()
@@ -50,16 +51,19 @@ class SecureClient:
         self.messages = asyncio.Queue(maxsize=100)
         self.events = asyncio.Queue(maxsize=100)
         self.seq_control_recv = -1
+        # Cada conexão, inclusive uma reconexão, gera uma nova chave efêmera.
         private = X25519PrivateKey.generate()
         self.directory = PeerDirectory(self.client_id, private)
         public = public_bytes(private)
         self.closed.clear()
         try:
             reader, self.writer = await asyncio.wait_for(asyncio.open_connection(host, port), 10)
+            # O registro envia somente o UUID e a chave pública do cliente.
             await write_frame(self.writer, pack(Kind.REGISTER, REGISTER.pack(self.client_id, public)), self.write_lock)
             kind, payload = unpack(await asyncio.wait_for(read_frame(reader), 10))
             if kind != Kind.WELCOME:
                 raise ProtocolError('resposta de registro inválida')
+            # Só começamos a receber anúncios após autenticar o servidor.
             self.server_key, self.context = verify_welcome(payload, pinned_certificate, self.client_id, public)
             self.receiver = asyncio.create_task(self.receive_loop(reader))
         except BaseException:
@@ -97,6 +101,7 @@ class SecureClient:
     async def send_message(self, recipient, text):
         if recipient not in self.peers:
             raise ProtocolError('destinatário indisponível')
+        # A cifragem acontece antes de o conteúdo chegar ao servidor.
         payload = self.peers[recipient].encrypt_message(text.encode('utf-8'))
         await self.send_payload(payload)
         return payload  # Frame em memória para testes; nunca é impresso nem persistido.
@@ -106,6 +111,7 @@ class SecureClient:
 
     def accept_e2e(self, payload):
         try:
+            # O remetente identifica qual estado e chave de recepção usar.
             _, sender, _, _, _ = parse_e2e(payload)
             if sender not in self.peers:
                 raise ProtocolError('peer desconhecido')
@@ -127,16 +133,19 @@ class SecureClient:
         """Autentica o controle antes de alterar o diretório e seu contador."""
         if kind not in (Kind.PEER, Kind.LEFT, Kind.ERROR):
             raise ProtocolError('controle inesperado')
+        # Verifica assinatura, destinatário, sessão e contador antes de aplicar.
         seq, data = verify_control(self.server_key, kind, payload, self.client_id,
                                    self.context, self.seq_control_recv)
         if kind == Kind.PEER:
             if len(data) != PEER_INFO.size:
                 raise ProtocolError('anúncio de peer inválido')
             peer, public, salt = PEER_INFO.unpack(data)
+            # Cada par mantém suas próprias chaves e contadores.
             self.directory.install(peer, public, salt)
             self.event('joined', peer)
         elif kind == Kind.LEFT:
             validate_id(data)
+            # Ao sair um cliente, seu estado de conversa é descartado.
             self.directory.remove(data)
             self.event('left', data)
         else:
@@ -148,6 +157,7 @@ class SecureClient:
         try:
             while True:
                 kind, payload = unpack(await read_frame(reader))
+                # Mensagens E2E e avisos administrativos têm validações distintas.
                 if kind == Kind.E2E:
                     self.accept_e2e(payload)
                 else:
