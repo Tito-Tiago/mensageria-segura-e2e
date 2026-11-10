@@ -1,0 +1,15 @@
+[Unit]
+Description=Relay de mensageria segura E2E (Tailscale)
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/mensageria-segura
+ExecStart=%h/apps/mensageria-segura/.venv/bin/python -m src.server.main --host 100.104.35.32 --port 8888 --max-clients 20 --key certs/server.key --cert certs/server.crt
+Restart=always
+RestartSec=5
+UMask=0077
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
