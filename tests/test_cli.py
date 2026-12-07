@@ -21,7 +21,7 @@ async def cli_system(tmp_path):
         cid = uuid.uuid4()
         proc = await asyncio.create_subprocess_exec(
             sys.executable, '-m', 'src.client.main', '--port', str(port),
-            '--cert', str(cert), '--id', str(cid),
+            '--cert', str(cert), '--id', str(cid), '--legacy-no-tp4',
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         processes.append(proc)
         await asyncio.wait_for(proc.stdout.readuntil(b'Conectado.'), 5)
@@ -77,6 +77,7 @@ async def test_servidor_cli_ctrl_c_com_cliente_ativo(tmp_path):
     identity.save(key, cert)
     proc = await asyncio.create_subprocess_exec(
         sys.executable, '-m', 'src.server.main', '--port', '0', '--key', str(key), '--cert', str(cert),
+        '--legacy-no-tp4',
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     peer = SecureClient()
     try:

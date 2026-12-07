@@ -9,7 +9,9 @@ from src.client.crypto import public_bytes
 from src.client.handshake import verify_welcome
 from src.client.peers import PeerDirectory
 from src.common.framing import ProtocolError, read_frame, write_frame
-from src.common.protocol import Kind, PEER_INFO, REGISTER, pack, parse_e2e, unpack, validate_id
+from src.common.protocol import (
+    Kind, PEER_INFO, REGISTER, decode_auth_ok, encode_auth, pack, parse_e2e, unpack, validate_id,
+)
 from src.server.identity import verify_control
 
 
@@ -34,6 +36,7 @@ class SecureClient:
         self.seq_control_recv = -1
         self.server_key = None
         self.context = None
+        self.auth = None
 
     @property
     def peers(self):
@@ -45,7 +48,7 @@ class SecureClient:
             self.events.get_nowait()
         self.events.put_nowait((kind, value))
 
-    async def connect(self, host, port, pinned_certificate):
+    async def connect(self, host, port, pinned_certificate, *, tls_context=None, auth_credentials=None):
         if self.writer is not None:
             raise ProtocolError('cliente já conectado; encerre antes de reconectar')
         self.messages = asyncio.Queue(maxsize=100)
@@ -57,7 +60,19 @@ class SecureClient:
         public = public_bytes(private)
         self.closed.clear()
         try:
-            reader, self.writer = await asyncio.wait_for(asyncio.open_connection(host, port), 10)
+            open_kwargs = {'ssl': tls_context, 'server_hostname': host} if tls_context is not None else {}
+            reader, self.writer = await asyncio.wait_for(asyncio.open_connection(host, port, **open_kwargs), 10)
+            if auth_credentials is not None:
+                # TP4: envia o ID Token Google dentro do túnel TLS antes do handshake do TP3.
+                self.auth = auth_credentials.as_dict()
+                auth_frame = pack(Kind.AUTH, encode_auth(auth_credentials.id_token, auth_credentials.nonce))
+                await write_frame(self.writer, auth_frame, self.write_lock)
+                auth_kind, auth_payload = unpack(await asyncio.wait_for(read_frame(reader), 10))
+                if auth_kind != Kind.AUTH_OK:
+                    raise ProtocolError('autenticação OIDC rejeitada pelo servidor')
+                verified_email = decode_auth_ok(auth_payload)
+                if verified_email:
+                    self.auth['email'] = verified_email
             # O registro envia somente o UUID e a chave pública do cliente.
             await write_frame(self.writer, pack(Kind.REGISTER, REGISTER.pack(self.client_id, public)), self.write_lock)
             kind, payload = unpack(await asyncio.wait_for(read_frame(reader), 10))
@@ -87,6 +102,7 @@ class SecureClient:
             self.directory.clear()
         self.server_key = None
         self.context = None
+        self.auth = None
         self.closed.set()
 
     async def wait_for_peer(self, peer_id, timeout=5):

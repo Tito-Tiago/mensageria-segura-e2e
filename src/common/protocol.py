@@ -23,6 +23,42 @@ class Kind(IntEnum):
     LEFT = 4
     ERROR = 5
     E2E = 6
+    # TP4: autenticação OIDC ocorre após TLS e antes do REGISTER do TP3.
+    AUTH = 7
+    AUTH_OK = 8
+
+
+def encode_auth(id_token, nonce=''):
+    """Empacota o ID Token JWT e o nonce opcional para o frame AUTH."""
+    return encode_blob(id_token.encode('utf-8')) + encode_blob(nonce.encode('utf-8'))
+
+
+def decode_auth(payload):
+    """Extrai (id_token, nonce) de um frame AUTH."""
+    raw_token, pos = decode_blob(payload)
+    raw_nonce, end = decode_blob(payload, pos)
+    if end != len(payload):
+        raise ProtocolError('autenticação com bytes extras')
+    try:
+        return raw_token.decode('utf-8'), raw_nonce.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ProtocolError('token de autenticação malformado') from exc
+
+
+def encode_auth_ok(email):
+    """Empacota a confirmação de autenticação com o e-mail verificado."""
+    return encode_blob(email.encode('utf-8'))
+
+
+def decode_auth_ok(payload):
+    """Extrai o e-mail confirmado pelo servidor no frame AUTH_OK."""
+    raw_email, end = decode_blob(payload)
+    if end != len(payload):
+        raise ProtocolError('confirmação de autenticação inválida')
+    try:
+        return raw_email.decode('utf-8')
+    except UnicodeDecodeError as exc:
+        raise ProtocolError('confirmação de autenticação malformada') from exc
 
 
 def pack(kind, payload):

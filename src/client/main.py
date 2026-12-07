@@ -1,12 +1,17 @@
 """Interface de terminal. A conversa exibida aqui não é um log de aplicação."""
 import argparse
 import asyncio
+import os
+import ssl
 import sys
 import uuid
 from pathlib import Path
 
+from src.client.auth import GoogleOAuthClient, GoogleOAuthConfig
 from src.client.connection import SecureClient
+from src.common.env import load_env_file
 from src.common.framing import ProtocolError
+from src.common.tls import build_client_tls_context
 
 HELP = ('/peers: listar | /to NUMERO_OU_UUID: escolher | /send NUMERO_OU_UUID TEXTO\n'
         '/id: seu UUID | /help: ajuda | /quit: sair\n'
@@ -70,7 +75,11 @@ async def execute_command(client, line, selected):
     if line == '/help':
         print(HELP)
     elif line == '/id':
-        print(uuid.UUID(bytes=client.client_id))
+        own_uuid = uuid.UUID(bytes=client.client_id)
+        if client.auth and client.auth.get('email'):
+            print(f'{own_uuid} ({client.auth["email"]})')
+        else:
+            print(own_uuid)
     elif line == '/peers':
         if not client.peers:
             print('Nenhum outro cliente conectado.')
@@ -104,8 +113,28 @@ async def run(args):
     transport = None
     tasks = []
     try:
-        await client.connect(args.host, args.port, Path(args.cert).read_bytes())
-        print(f'Conectado. Seu UUID: {uuid.UUID(bytes=client.client_id)}\n{HELP}', flush=True)
+        tls_context = None
+        credentials = None
+        if not args.legacy_no_tp4:
+            tls_context = build_client_tls_context(args.ca_file)
+            oauth_config = GoogleOAuthConfig.from_env(
+                client_id=args.google_client_id,
+                client_secret=args.google_client_secret,
+                redirect_port=args.callback_port,
+            )
+            oauth_client = GoogleOAuthClient(oauth_config)
+            credentials = await asyncio.to_thread(oauth_client.authenticate)
+
+        await client.connect(
+            args.host,
+            args.port,
+            Path(args.cert).read_bytes(),
+            tls_context=tls_context,
+            auth_credentials=credentials,
+        )
+        identity_msg = (f'Conectado como {client.auth["email"]}. '
+                        if client.auth and client.auth.get('email') else 'Conectado. ')
+        print(f'{identity_msg}Seu UUID: {uuid.UUID(bytes=client.client_id)}\n{HELP}', flush=True)
         # Entrada assíncrona real no Linux/macOS: desconectar não deixa thread input presa.
         stdin = asyncio.StreamReader()
         transport, _ = await asyncio.get_running_loop().connect_read_pipe(
@@ -137,17 +166,35 @@ async def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Cliente de mensageria E2E (terminal Linux/macOS).')
-    parser.add_argument('--host', default='127.0.0.1')
-    parser.add_argument('--port', type=int, default=8888)
-    parser.add_argument('--cert', default='certs/server.crt')
+    load_env_file()
+    parser = argparse.ArgumentParser(description='Cliente de mensageria E2E com TLS 1.3 e Google OIDC.')
+    parser.add_argument('--host', default=os.environ.get('SERVER_HOST') or '127.0.0.1')
+    parser.add_argument('--port', type=int, default=int(os.environ.get('SERVER_PORT') or '8888'))
+    parser.add_argument('--cert', default=os.environ.get('SERVER_PINNED_CERT') or 'certs/server.crt',
+                        help='Certificado RSA pinado do servidor (defesa em profundidade do TP3)')
+    parser.add_argument('--ca-file', default=os.environ.get('TLS_CA_FILE') or None,
+                        help='CA alternativa apenas para testes locais (omita para Let\'s Encrypt)')
+    parser.add_argument('--google-client-id', default=os.environ.get('GOOGLE_CLIENT_ID') or None,
+                        help='Client ID da aplicação OAuth 2.0 no Google Cloud')
+    parser.add_argument('--google-client-secret', default=os.environ.get('GOOGLE_CLIENT_SECRET') or '',
+                        help='Client Secret opcional (necessário em apps Desktop do Google Cloud)')
+    parser.add_argument('--callback-port', type=int, default=int(os.environ.get('OAUTH_CALLBACK_PORT') or '8765'),
+                        help='Porta local em 127.0.0.1 para receber o callback OAuth')
     parser.add_argument('--id', help='UUID v4 opcional para testar reconexão')
+    parser.add_argument('--legacy-no-tp4', action='store_true',
+                        help='Desativa TLS 1.3 e OIDC (apenas para testes legados do TP3)')
     args = parser.parse_args()
     try:
         asyncio.run(run(args))
     except KeyboardInterrupt:
         pass
-    except (OSError, ValueError, ProtocolError, asyncio.IncompleteReadError, TimeoutError):
+    except ssl.SSLCertVerificationError:
+        parser.exit(1, 'Falha TLS: certificado do servidor inválido ou hostname não confere.\n')
+    except ssl.SSLError:
+        parser.exit(1, 'Falha TLS: erro ao negociar conexão TLS 1.3 com o servidor.\n')
+    except ProtocolError as exc:
+        parser.exit(1, f'Falha de autenticação ou protocolo: {exc}\n')
+    except (OSError, ValueError, asyncio.IncompleteReadError, TimeoutError):
         parser.exit(1, 'Falha ao conectar. Confira servidor, certificado pinado e UUID v4.\n')
 
 

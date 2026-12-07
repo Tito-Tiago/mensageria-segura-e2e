@@ -7,8 +7,13 @@ from dataclasses import dataclass, field
 
 from cryptography.hazmat.primitives.asymmetric.x25519 import X25519PrivateKey, X25519PublicKey
 
+from src.common.env import load_env_file
 from src.common.framing import FRAME_TIMEOUT, ProtocolError, read_frame, write_frame
-from src.common.protocol import Kind, PEER_INFO, REGISTER, pack, parse_e2e, unpack, validate_id
+from src.common.protocol import (
+    Kind, PEER_INFO, REGISTER, decode_auth, encode_auth_ok, pack, parse_e2e, unpack, validate_id,
+)
+from src.common.tls import TLSConfigError, build_server_tls_context
+from src.server.auth import AuthorizationPolicy, GoogleTokenValidator
 from src.server.identity import ServerIdentity, context_id
 
 LOG = logging.getLogger('relay')
@@ -21,6 +26,8 @@ class Session:
     writer: asyncio.StreamWriter = field(repr=False)
     context: bytes = field(repr=False)
     salt: bytes = field(repr=False)
+    google_sub: str = ''
+    email: str = ''
     seq_send: int = 0
     seq_recv: int = -1  # Reservado para futuros controles autenticados cliente -> servidor.
     write_lock: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
@@ -28,11 +35,14 @@ class Session:
 
 
 class RelayServer:
-    def __init__(self, identity, *, max_clients=20):
+    def __init__(self, identity, *, max_clients=20, tls_context=None, token_validator=None, auth_policy=None):
         if max_clients < 1:
             raise ValueError('max_clients deve ser positivo')
         self.identity = identity
         self.max_clients = max_clients
+        self.tls_context = tls_context
+        self.token_validator = token_validator
+        self.auth_policy = auth_policy or AuthorizationPolicy()
         # Cada sessão guarda dados de roteamento, não chaves AES dos clientes.
         self.sessions = {}
         # Protege a lista durante entrada, saída e anúncios de clientes.
@@ -43,7 +53,7 @@ class RelayServer:
         self.closing = False
 
     async def start(self, host='127.0.0.1', port=8888):
-        self.listener = await asyncio.start_server(self.handle, host, port)
+        self.listener = await asyncio.start_server(self.handle, host, port, ssl=self.tls_context)
         return self.listener.sockets[0].getsockname()[1]
 
     async def close(self):
@@ -75,7 +85,23 @@ class RelayServer:
         except (ConnectionError, OSError, TimeoutError, ProtocolError):
             session.writer.transport.abort()
 
-    async def register(self, reader, writer):
+    async def authenticate(self, reader, writer):
+        """Valida o ID Token Google e aplica a política de autorização antes do TP3."""
+        body = await asyncio.wait_for(read_frame(reader), FRAME_TIMEOUT)
+        kind, payload = unpack(body)
+        if kind != Kind.AUTH:
+            raise ProtocolError('autenticação obrigatória')
+        id_token, nonce = decode_auth(payload)
+        user = await asyncio.to_thread(self.token_validator.validate, id_token, nonce)
+        self.auth_policy.check_user(user)
+        async with self.membership_lock:
+            active = sum(1 for s in self.sessions.values() if s.google_sub == user.google_sub)
+            self.auth_policy.check_connection_limit(active)
+        await write_frame(writer, pack(Kind.AUTH_OK, encode_auth_ok(user.email)), asyncio.Lock())
+        LOG.info('autenticado email=%s', user.email)
+        return user
+
+    async def register(self, reader, writer, *, user=None):
         body = await asyncio.wait_for(read_frame(reader), FRAME_TIMEOUT)
         kind, payload = unpack(body)
         if kind != Kind.REGISTER or len(payload) != REGISTER.size:
@@ -88,8 +114,19 @@ class RelayServer:
         except ValueError as exc:
             raise ProtocolError('chave pública inválida') from exc
         salt = os.urandom(16)
-        session = Session(client_id, public, writer, context_id(client_id, public, salt), salt)
+        session = Session(
+            client_id=client_id,
+            public_key=public,
+            writer=writer,
+            context=context_id(client_id, public, salt),
+            salt=salt,
+            google_sub=user.google_sub if user else '',
+            email=user.email if user else '',
+        )
         async with self.membership_lock:
+            if user is not None:
+                active = sum(1 for s in self.sessions.values() if s.google_sub == user.google_sub)
+                self.auth_policy.check_connection_limit(active)
             if client_id in self.sessions:
                 raise ProtocolError('UUID já conectado')
             # WELCOME autentica o servidor antes dos anúncios de outros clientes.
@@ -103,7 +140,7 @@ class RelayServer:
                 # O novo cliente aprende o peer antes que esse peer possa enviar para ele.
                 await self.notify(session, Kind.PEER, PEER_INFO.pack(peer.client_id, peer.public_key, pair_salt))
                 await self.notify(peer, Kind.PEER, PEER_INFO.pack(client_id, public, pair_salt))
-        LOG.info('conectado client_id=%s', client_id.hex())
+        LOG.info('conectado client_id=%s email=%s', client_id.hex(), session.email or 'anonimo')
         return session
 
     async def relay(self, session, payload):
@@ -137,7 +174,8 @@ class RelayServer:
         self.tasks.add(task)
         session = None
         try:
-            session = await self.register(reader, writer)
+            user = await self.authenticate(reader, writer) if self.token_validator is not None else None
+            session = await self.register(reader, writer, user=user)
             while True:
                 kind, payload = unpack(await read_frame(reader))
                 # Após o registro, o cliente só envia frames de conversa.
@@ -172,9 +210,32 @@ class RelayServer:
 
 async def run(args):
     identity = ServerIdentity.load(args.key, args.cert)
-    server = RelayServer(identity, max_clients=args.max_clients)
+    tls_context = None
+    token_validator = None
+    auth_policy = AuthorizationPolicy.from_env(
+        allowed_domains=args.allowed_domains,
+        blocked_emails=args.blocked_emails,
+        max_connections_per_user=args.max_connections_per_user,
+    )
+    if not args.legacy_no_tp4:
+        if not args.tls_cert or not args.tls_key:
+            raise TLSConfigError('Informe --tls-cert e --tls-key (ou TLS_CERT_PATH e TLS_KEY_PATH no .env).')
+        if not args.google_client_id:
+            raise ValueError('Informe --google-client-id (ou GOOGLE_CLIENT_ID no .env).')
+        tls_context = build_server_tls_context(args.tls_cert, args.tls_key)
+        validator_kwargs = {'jwks_url': args.jwks_url} if args.jwks_url else {}
+        token_validator = GoogleTokenValidator(args.google_client_id, **validator_kwargs)
+
+    server = RelayServer(
+        identity,
+        max_clients=args.max_clients,
+        tls_context=tls_context,
+        token_validator=token_validator,
+        auth_policy=auth_policy,
+    )
     port = await server.start(args.host, args.port)
-    print(f'Servidor relay em {args.host}:{port}. Limite: {args.max_clients} clientes.', flush=True)
+    mode = 'TLS 1.3 + Google OIDC' if not args.legacy_no_tp4 else 'modo legado TP3 (sem TLS/OIDC)'
+    print(f'Servidor relay em {args.host}:{port}. Modo: {mode}. Limite: {args.max_clients} clientes.', flush=True)
     try:
         # start_server já está aceitando conexões. Esperar aqui permite que nosso
         # finally feche os clientes antes de wait_closed, inclusive ao receber Ctrl+C.
@@ -184,20 +245,37 @@ async def run(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='Servidor de mensageria segura E2E.')
-    parser.add_argument('--host', default='127.0.0.1')
-    parser.add_argument('--port', type=int, default=8888)
-    parser.add_argument('--key', default='certs/server.key')
-    parser.add_argument('--cert', default='certs/server.crt')
+    load_env_file()
+    parser = argparse.ArgumentParser(description='Servidor de mensageria segura E2E (TLS 1.3 + Google OIDC).')
+    parser.add_argument('--host', default=os.environ.get('SERVER_HOST') or '127.0.0.1')
+    parser.add_argument('--port', type=int, default=int(os.environ.get('SERVER_PORT') or '8888'))
+    parser.add_argument('--key', default=os.environ.get('SERVER_IDENTITY_KEY') or 'certs/server.key')
+    parser.add_argument('--cert', default=os.environ.get('SERVER_IDENTITY_CERT') or 'certs/server.crt')
+    parser.add_argument('--tls-cert', default=os.environ.get('TLS_CERT_PATH'),
+                        help='Certificado TLS Let\'s Encrypt (fullchain.pem)')
+    parser.add_argument('--tls-key', default=os.environ.get('TLS_KEY_PATH'),
+                        help='Chave privada TLS Let\'s Encrypt (privkey.pem)')
+    parser.add_argument('--google-client-id', default=os.environ.get('GOOGLE_CLIENT_ID'),
+                        help='Client ID da aplicação OAuth 2.0 no Google Cloud')
+    parser.add_argument('--jwks-url', default=os.environ.get('GOOGLE_JWKS_URL'),
+                        help='URL JWKS alternativa (padrão: JWKS oficial do Google)')
+    parser.add_argument('--allowed-domains', default=None,
+                        help='Domínios de e-mail permitidos separados por vírgula')
+    parser.add_argument('--blocked-emails', default=None,
+                        help='E-mails bloqueados separados por vírgula')
+    parser.add_argument('--max-connections-per-user', type=int, default=None,
+                        help='Limite de conexões simultâneas por usuário Google (0 = ilimitado)')
     parser.add_argument('--max-clients', type=int, default=20)
+    parser.add_argument('--legacy-no-tp4', action='store_true',
+                        help='Desativa TLS 1.3 e OIDC (apenas para testes legados do TP3)')
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format='%(name)s: %(message)s')
     try:
         asyncio.run(run(args))
     except KeyboardInterrupt:
         pass
-    except (OSError, ValueError, ProtocolError):
-        parser.exit(1, 'Falha ao iniciar. Confira certificado, chave, endereço e parâmetros.\n')
+    except (OSError, ValueError, ProtocolError) as exc:
+        parser.exit(1, f'Falha ao iniciar servidor: {exc}\n')
 
 
 if __name__ == '__main__':
