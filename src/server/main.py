@@ -26,6 +26,7 @@ class Session:
     writer: asyncio.StreamWriter = field(repr=False)
     context: bytes = field(repr=False)
     salt: bytes = field(repr=False)
+    # TP4: associa o client_id (UUIDv4 da sessão) à identidade real verificada pelo Google.
     google_sub: str = ''
     email: str = ''
     seq_send: int = 0
@@ -87,13 +88,16 @@ class RelayServer:
 
     async def authenticate(self, reader, writer):
         """Valida o ID Token Google e aplica a política de autorização antes do TP3."""
+        # O primeiro frame após o handshake TLS deve obrigatoriamente ser Kind.AUTH.
         body = await asyncio.wait_for(read_frame(reader), FRAME_TIMEOUT)
         kind, payload = unpack(body)
         if kind != Kind.AUTH:
             raise ProtocolError('autenticação obrigatória')
         id_token, nonce = decode_auth(payload)
+        # Executa em thread pois a consulta às chaves JWKS do Google usa I/O síncrono.
         user = await asyncio.to_thread(self.token_validator.validate, id_token, nonce)
         self.auth_policy.check_user(user)
+        # Checagem inicial de limite de sessões por google_sub (revalidada atomicamente no register).
         async with self.membership_lock:
             active = sum(1 for s in self.sessions.values() if s.google_sub == user.google_sub)
             self.auth_policy.check_connection_limit(active)
@@ -125,6 +129,7 @@ class RelayServer:
         )
         async with self.membership_lock:
             if user is not None:
+                # Revalida o limite sob o lock para evitar condição de corrida entre duas conexões simultâneas.
                 active = sum(1 for s in self.sessions.values() if s.google_sub == user.google_sub)
                 self.auth_policy.check_connection_limit(active)
             if client_id in self.sessions:
@@ -174,6 +179,7 @@ class RelayServer:
         self.tasks.add(task)
         session = None
         try:
+            # Máquina de estados rígida da conexão: TLS (em start_server) -> AUTH -> REGISTER -> somente E2E.
             user = await self.authenticate(reader, writer) if self.token_validator is not None else None
             session = await self.register(reader, writer, user=user)
             while True:

@@ -38,6 +38,8 @@ async def next_event(client, kind):
 
 
 class _DemoJWKSClient:
+    """Stub local de JWKS para validar ID Tokens assinados na demo offline sem acessar o Google."""
+
     def __init__(self, public_key):
         self._key = SimpleNamespace(key=public_key)
 
@@ -46,6 +48,7 @@ class _DemoJWKSClient:
 
 
 def _demo_tls_certs(base_dir):
+    """Gera uma CA temporária + certificado do servidor (SAN=localhost) para exercitar TLS 1.3 offline."""
     now = dt.datetime.now(dt.timezone.utc)
     ca_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     ca_name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, 'Demo CA TP4')])
@@ -118,6 +121,7 @@ def _demo_id_token(private_key, client_id, sub, email, *, exp_offset=600, nonce=
 
 
 async def _start_wire_tap(target_host, target_port):
+    """Proxy TCP transparente que captura bytes brutos no fio para provar ocultação de metadados pelo TLS 1.3."""
     sniffed = bytearray()
     active_writers = set()
 
@@ -191,7 +195,9 @@ async def demo_tp4():
             secret_text = 'mensagem secreta sob TLS 1.3'
             await alice.send_message(bob.client_id, secret_text)
             assert (await bob.receive_message()).text == secret_text
+            # 0x17 0x03 0x03 é o cabeçalho de registro TLS Application Data (envelope usado pelo TLS 1.3).
             assert b'\x17\x03\x03' in sniffed
+            # Prova que e-mail, UUID (metadados) e texto da mensagem não vazam em claro no tráfego capturado.
             assert b'alice@exemplo.com' not in sniffed
             assert alice.client_id not in sniffed
             assert secret_text.encode() not in sniffed
@@ -203,6 +209,7 @@ async def demo_tp4():
                 w_raw.write(b'GET / HTTP/1.1\r\n\r\n')
                 await w_raw.drain()
                 data = await asyncio.wait_for(r_raw.read(), 5)
+                # O servidor encerra a conexão ou responde com um TLS Alert (0x15 0x03 ...).
                 assert data == b'' or b'\x15\x03' in data
             finally:
                 w_raw.close()

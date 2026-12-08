@@ -17,9 +17,10 @@ def build_server_tls_context(cert_path, key_path):
         raise TLSConfigError(f'Chave privada TLS não encontrada: {key_file}')
 
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-    # Exige exclusivamente TLS 1.3 (ciphers modernos como TLS_AES_128_GCM_SHA256).
+    # Fixa mínimo e máximo em TLS 1.3 para impedir downgrade e garantir cifras AEAD modernas (ex.: TLS_AES_128_GCM_SHA256).
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.maximum_version = ssl.TLSVersion.TLSv1_3
+    # Carrega a cadeia completa (ex.: fullchain.pem) e a chave privada (privkey.pem) do servidor.
     context.load_cert_chain(certfile=str(cert_file), keyfile=str(key_file))
     return context
 
@@ -34,9 +35,11 @@ def build_client_tls_context(ca_file=None):
     if ca_file is not None and not Path(ca_file).is_file():
         raise TLSConfigError(f'Arquivo de CA não encontrado: {ca_file}')
 
+    # Carrega a cadeia de CAs confiáveis do sistema (ex.: Let's Encrypt) ou a CA local nos testes.
     context = ssl.create_default_context(ssl.Purpose.SERVER_AUTH, cafile=str(ca_file) if ca_file else None)
     context.minimum_version = ssl.TLSVersion.TLSv1_3
     context.maximum_version = ssl.TLSVersion.TLSv1_3
+    # Exige certificado válido da cadeia e confere se o hostname/SAN bate com o domínio conectado (evita MITM).
     context.verify_mode = ssl.CERT_REQUIRED
     context.check_hostname = True
     return context

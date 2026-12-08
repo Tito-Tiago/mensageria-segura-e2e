@@ -74,12 +74,14 @@ class PKCEChallenge:
 
     @classmethod
     def generate(cls):
+        # PKCE S256: o verifier fica guardado no cliente; só o hash (challenge) vai na URL do navegador.
         verifier = secrets.token_urlsafe(64)
         digest = hashlib.sha256(verifier.encode('ascii')).digest()
         challenge = base64.urlsafe_b64encode(digest).rstrip(b'=').decode('ascii')
         return cls(
             verifier=verifier,
             challenge=challenge,
+            # state protege o callback local contra CSRF; nonce vincula o ID Token a esta tentativa de login.
             state=secrets.token_urlsafe(24),
             nonce=secrets.token_urlsafe(24),
         )
@@ -114,6 +116,7 @@ class LocalCallbackServer:
                     return
                 received_state = params.get('state', [''])[0]
                 code = params.get('code', [''])[0]
+                # Comparação em tempo constante garante que o redirecionamento corresponde ao login iniciado aqui.
                 if not secrets.compare_digest(received_state, parent.expected_state):
                     parent.error = 'state inválido'
                     self._respond(400, 'Parâmetro state inválido.')
@@ -140,6 +143,7 @@ class LocalCallbackServer:
         class ReusableHTTPServer(HTTPServer):
             allow_reuse_address = True
 
+        # Timeout curto no socket permite checar o deadline periodicamente enquanto espera o usuário no navegador.
         server = ReusableHTTPServer((self.host, self.port), CallbackHandler)
         server.timeout = 0.5
         return server
@@ -170,6 +174,7 @@ class GoogleOAuthClient:
         self._token_requester = token_requester or self._post_form
 
     def build_authorization_url(self, pkce, *, redirect_uri=None):
+        # Etapa 1 do Authorization Code + PKCE: envia apenas o hash (code_challenge), nunca o verifier.
         params = {
             'client_id': self.config.client_id,
             'redirect_uri': redirect_uri or self.config.redirect_uri,
@@ -179,11 +184,12 @@ class GoogleOAuthClient:
             'code_challenge_method': 'S256',
             'state': pkce.state,
             'nonce': pkce.nonce,
-            'prompt': 'select_account',
+            'prompt': 'select_account',  # Força a tela de escolha de conta do Google.
         }
         return f'{self.config.auth_endpoint}?{urllib.parse.urlencode(params)}'
 
     def exchange_code(self, code, pkce, *, redirect_uri=None):
+        # Etapa 2 (back-channel): troca o code pelo ID Token provando posse do code_verifier original.
         form = {
             'grant_type': 'authorization_code',
             'code': code,
@@ -192,6 +198,7 @@ class GoogleOAuthClient:
             'code_verifier': pkce.verifier,
         }
         if self.config.client_secret:
+            # Apps tipo Desktop no Google Cloud ainda exigem client_secret mesmo com PKCE.
             form['client_secret'] = self.config.client_secret
 
         data = self._token_requester(self.config.token_endpoint, form)
@@ -216,6 +223,8 @@ class GoogleOAuthClient:
         )
 
     def authenticate(self, *, open_browser=True, timeout=180, notify=print):
+        # Fluxo completo: 1) gera PKCE/state/nonce -> 2) sobe callback em loopback ->
+        # 3) abre login Google no navegador -> 4) recebe o code e troca pelo ID Token.
         pkce = PKCEChallenge.generate()
         callback = LocalCallbackServer(
             self.config.redirect_host,

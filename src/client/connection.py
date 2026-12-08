@@ -60,25 +60,27 @@ class SecureClient:
         public = public_bytes(private)
         self.closed.clear()
         try:
+            # Etapa 1 (TP4 - Transporte): abre TCP já negociando TLS 1.3; server_hostname ativa SNI e validação do domínio.
             open_kwargs = {'ssl': tls_context, 'server_hostname': host} if tls_context is not None else {}
             reader, self.writer = await asyncio.wait_for(asyncio.open_connection(host, port, **open_kwargs), 10)
             if auth_credentials is not None:
-                # TP4: envia o ID Token Google dentro do túnel TLS antes do handshake do TP3.
+                # Etapa 2 (TP4 - OIDC): dentro do túnel TLS, envia ID Token + nonce e aguarda AUTH_OK do servidor.
                 self.auth = auth_credentials.as_dict()
                 auth_frame = pack(Kind.AUTH, encode_auth(auth_credentials.id_token, auth_credentials.nonce))
                 await write_frame(self.writer, auth_frame, self.write_lock)
                 auth_kind, auth_payload = unpack(await asyncio.wait_for(read_frame(reader), 10))
                 if auth_kind != Kind.AUTH_OK:
                     raise ProtocolError('autenticação OIDC rejeitada pelo servidor')
+                # Usa o e-mail já verificado pelo servidor via JWKS como fonte de verdade.
                 verified_email = decode_auth_ok(auth_payload)
                 if verified_email:
                     self.auth['email'] = verified_email
-            # O registro envia somente o UUID e a chave pública do cliente.
+            # Etapa 3 (TP3 dentro do túnel TLS): registra UUID + chave pública efêmera X25519 (agora ocultos no fio).
             await write_frame(self.writer, pack(Kind.REGISTER, REGISTER.pack(self.client_id, public)), self.write_lock)
             kind, payload = unpack(await asyncio.wait_for(read_frame(reader), 10))
             if kind != Kind.WELCOME:
                 raise ProtocolError('resposta de registro inválida')
-            # Só começamos a receber anúncios após autenticar o servidor.
+            # Defesa em profundidade: valida também a assinatura RSA do servidor (TP3) além do certificado TLS.
             self.server_key, self.context = verify_welcome(payload, pinned_certificate, self.client_id, public)
             self.receiver = asyncio.create_task(self.receive_loop(reader))
         except BaseException:

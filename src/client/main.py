@@ -114,7 +114,7 @@ async def run(args):
     transport = None
     tasks = []
     try:
-        # Valida o certificado pinado antes de abrir o navegador para login OAuth.
+        # Falha rápido se o certificado pinado (TP3) estiver ausente/inválido, antes de abrir o navegador pro Google.
         pinned_certificate = Path(args.cert).read_bytes()
         validate_certificate(pinned_certificate)
         tls_context = None
@@ -127,6 +127,7 @@ async def run(args):
                 redirect_port=args.callback_port,
             )
             oauth_client = GoogleOAuthClient(oauth_config)
+            # Roda em thread porque o servidor HTTP local de callback e o POST ao Google são síncronos/bloqueantes.
             credentials = await asyncio.to_thread(oauth_client.authenticate)
 
         await client.connect(

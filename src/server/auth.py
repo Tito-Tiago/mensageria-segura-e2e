@@ -41,6 +41,7 @@ class AuthorizationPolicy:
         )
 
     def check_user(self, user):
+        # Aplica lista de bloqueio e restrição de domínio após a identidade já ter sido provada pelo Google.
         email = user.email.lower()
         if email in self.blocked_emails:
             raise ProtocolError('usuário bloqueado pela política do servidor')
@@ -50,6 +51,7 @@ class AuthorizationPolicy:
                 raise ProtocolError('domínio de e-mail não autorizado')
 
     def check_connection_limit(self, active_connections):
+        # Valor <= 0 desativa o limite de sessões simultâneas por conta Google (google_sub).
         if self.max_connections_per_user > 0 and active_connections >= self.max_connections_per_user:
             raise ProtocolError('limite de conexões simultâneas por usuário atingido')
 
@@ -63,6 +65,7 @@ class GoogleTokenValidator:
         self.client_id = client_id
         self.max_token_age = max_token_age
         self.leeway = leeway
+        # PyJWKClient baixa e faz cache das chaves públicas RSA do Google usando o 'kid' do cabeçalho do JWT.
         self.jwks_client = jwks_client or jwt.PyJWKClient(jwks_url, cache_keys=True)
 
     def validate(self, id_token, expected_nonce=''):
@@ -70,13 +73,14 @@ class GoogleTokenValidator:
             raise ProtocolError('ID Token ausente')
 
         try:
+            # 1) Busca a chave pública do Google pelo 'kid' e verifica assinatura RS256, expiração (exp) e audiência (aud).
             signing_key = self.jwks_client.get_signing_key_from_jwt(id_token)
             claims = jwt.decode(
                 id_token,
                 signing_key.key,
                 algorithms=['RS256'],
                 audience=self.client_id,
-                leeway=self.leeway,
+                leeway=self.leeway,  # Tolerância para pequena diferença de relógio entre cliente/servidor/Google.
                 options={'require': ['exp', 'iat', 'iss', 'aud', 'sub']},
             )
         except jwt.ExpiredSignatureError as exc:
@@ -86,10 +90,12 @@ class GoogleTokenValidator:
         except (jwt.PyJWTError, OSError) as exc:
             raise ProtocolError('ID Token inválido') from exc
 
+        # 2) Valida emissor (Google pode emitir com ou sem prefixo https://).
         issuer = claims.get('iss')
         if issuer not in GOOGLE_ISSUERS:
             raise ProtocolError('emissor (iss) do ID Token inválido')
 
+        # 3) Garante que o token não foi emitido no futuro nem é antigo demais (além de max_token_age).
         now = time.time()
         iat = claims.get('iat')
         if not isinstance(iat, (int, float)):
@@ -97,9 +103,11 @@ class GoogleTokenValidator:
         if iat > now + self.leeway or (now - iat) > self.max_token_age:
             raise ProtocolError('ID Token antigo demais ou com iat inválido')
 
+        # 4) Se o fluxo PKCE enviou nonce, exige correspondência exata no token assinado (anti-replay).
         if expected_nonce and claims.get('nonce') != expected_nonce:
             raise ProtocolError('nonce do ID Token inválido')
 
+        # 5) Exige booleano estrito True para não confiar em e-mail não confirmado pelo Google.
         if claims.get('email_verified') is not True:
             raise ProtocolError('e-mail do usuário não verificado pelo Google')
 

@@ -23,13 +23,14 @@ class Kind(IntEnum):
     LEFT = 4
     ERROR = 5
     E2E = 6
-    # TP4: autenticação OIDC ocorre após TLS e antes do REGISTER do TP3.
+    # TP4: ordem na conexão = TLS 1.3 -> AUTH -> AUTH_OK -> REGISTER -> WELCOME -> PEER/E2E.
     AUTH = 7
     AUTH_OK = 8
 
 
 def encode_auth(id_token, nonce=''):
     """Empacota o ID Token JWT e o nonce opcional para o frame AUTH."""
+    # Usa encode_blob (prefixo de 2 bytes de tamanho) para delimitar JWT e nonce sem ambiguidade.
     return encode_blob(id_token.encode('utf-8')) + encode_blob(nonce.encode('utf-8'))
 
 
@@ -37,6 +38,7 @@ def decode_auth(payload):
     """Extrai (id_token, nonce) de um frame AUTH."""
     raw_token, pos = decode_blob(payload)
     raw_nonce, end = decode_blob(payload, pos)
+    # Rejeita qualquer dado extra no final do frame para evitar ambiguidade de parsing.
     if end != len(payload):
         raise ProtocolError('autenticação com bytes extras')
     try:
