@@ -123,16 +123,32 @@ A suíte usa TCP em `127.0.0.1`, portas efêmeras e subprocessos da CLI. Um ambi
 
 ```mermaid
 sequenceDiagram
+    participant G as Google OAuth/OIDC
     participant A as Cliente A
     participant S as Servidor relay
     participant B as Cliente B
+
+    A->>G: Login OAuth 2.0 (PKCE S256 + state + nonce)
+    G-->>A: Authorization Code (callback local)
+    A->>G: Troca code + code_verifier
+    G-->>A: ID Token JWT (assinado RS256)
+
     A->>S: Handshake TLS 1.3 (Let's Encrypt)
-    A->>S: AUTH (ID Token Google + nonce)
-    S->>A: AUTH_OK (e-mail verificado)
+    A->>S: AUTH (ID Token + nonce)
+    S->>G: Busca chaves públicas (JWKS)
+    G-->>S: Chaves públicas RS256
+    Note over S: Valida assinatura, claims e políticas
+    S-->>A: AUTH_OK (e-mail verificado)
+
     A->>S: UUID + chave pública X25519
-    S->>A: Certificado pinado + handshake RSA-PSS
-    B->>S: TLS 1.3 + AUTH + UUID + X25519
-    S->>B: AUTH_OK + Certificado pinado + RSA-PSS
+    S-->>A: Certificado pinado + handshake RSA-PSS
+
+    B->>G: Login OAuth 2.0 + PKCE
+    G-->>B: ID Token JWT (assinado RS256)
+    B->>S: TLS 1.3 + AUTH (ID Token) + UUID + X25519
+    Note over S: Valida ID Token (JWKS) e políticas
+    S-->>B: AUTH_OK + Certificado pinado + RSA-PSS
+
     S->>A: Peer B + salt do par, autenticados
     S->>B: Peer A + mesmo salt, autenticados
     Note over A,B: X25519 + HKDF: duas chaves E2E
