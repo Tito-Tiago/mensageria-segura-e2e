@@ -228,3 +228,39 @@ Dizer: “Este cenário não concluiu agora. O comportamento esperado é este, m
 
 Referência: definição original do Trabalho Prático 3, seções Checklist para a apresentação e Especificações operacionais e critérios de avaliação. As funções e o comportamento descritos correspondem ao código local do projeto.
 
+---
+
+## Adendo para o Trabalho Prático 4 (TLS 1.3 + Google OAuth 2.0 / OIDC)
+
+Na apresentação do TP4, além do protocolo E2E do TP3, demonstrar os cinco pontos da Seção 7 do enunciado:
+
+### 1. Login Google, TLS 1.3, handshake ECDHE e troca E2E ao vivo
+1. Iniciar o servidor em modo TP4 (`TLS 1.3 + Google OIDC`), com `.env` preenchido e certificado Let's Encrypt ativo:
+   ```bash
+   .venv/bin/python -m src.server.main
+   ```
+2. Conectar dois clientes (ex.: em terminais separados no Linux/WSL):
+   ```bash
+   .venv/bin/python -m src.client.main
+   ```
+   - Cada cliente valida primeiro o certificado RSA pinado (`--cert`), abre o navegador para login Google (`Authorization Code + PKCE S256`, escopos `openid email profile`), envia o ID Token JWT no frame `AUTH` dentro do túnel TLS 1.3 e recebe `AUTH_OK` com seu e-mail verificado.
+   - Em seguida ocorre o handshake `REGISTER` / `WELCOME` (RSA-PSS) + `PEER` + derivação `X25519` / `HKDF-SHA256` dentro do próprio túnel TLS 1.3.
+   - Trocar mensagens entre os clientes com `/peers`, `/to 1` ou `/send` e mostrar a recepção íntegra no destinatário.
+
+### 2. Evidência ao vivo de proteção de metadados e não decifragem (item 2.2)
+- **TLS 1.3 protege metadados:** capturar o tráfego da porta `8888` durante a conexão e o envio de mensagens (por exemplo, com `tcpdump` no servidor/WSL ou Wireshark filtrando `tcp.port == 8888`):
+  ```bash
+  sudo tcpdump -i any -X port 8888
+  ```
+  Mostrar que apenas o `ClientHello`/`ServerHello` (com SNI do hostname) aparece no início e, depois disso, todo o conteúdo — `AUTH` (ID Token/e-mail), `REGISTER` (`client_id`, `pk_C`), `WELCOME`/`PEER` (`salt`) e tamanhos dos frames — trafega cifrado em registros TLS 1.3 (`Application Data`).
+- **Servidor não decifra mensagens E2E:** exibir os logs no terminal do servidor (`relay: autenticado email=...`, `relay: conectado client_id=...`, `relay: encaminhado client_id=... bytes=...`) e apontar [`RelayServer.relay`](../src/server/main.py) mostrando que o relay encaminha o payload cifrado sem possuir chaves privadas X25519 nem chaves AES.
+
+### 3. Evidência de rejeição sem autenticação e demonstração automatizada
+- No cenário automatizado do TP4, executar:
+  ```bash
+  .venv/bin/python -m scripts.demonstrar_falhas --cenario tp4
+  ```
+  Saída esperada: `PASSOU TP4 TLS+OIDC+E2E`, `PASSOU TP4 SEM TLS`, `PASSOU TP4 SEM AUTH` e `PASSOU TP4 POLÍTICAS OIDC` (token expirado, e-mail bloqueado, domínio fora da política e limite de conexões por usuário).
+- Opcionalmente ao vivo, mostrar nos logs do servidor `relay: rejeitado motivo=...` ao tentar conectar sem TLS, sem `AUTH` ou com usuário bloqueado em `BLOCKED_EMAILS`.
+
+

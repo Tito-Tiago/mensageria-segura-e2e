@@ -1,17 +1,17 @@
 # Evidências de validação
 
-Validação local realizada em 08/11/2026. Ambiente: Linux, Python 3.12.3, cryptography 50.0.2, pytest 9.2.0 e pytest-asyncio 1.4.1.post1. Os testes usam TCP real em loopback e portas efêmeras; não houve serviço externo nem dados reais de conversa.
+Validação em ambiente Linux/WSL (Python 3.12, cryptography 50.0.2, PyJWT 2.15.1, pytest 9.2.0 e pytest-asyncio 1.4.1.post1). Os testes usam TCP real em loopback e portas efêmeras, com CA temporária e JWKS local de teste nos cenários automatizados do TP4 (além da validação manual em rede com Let's Encrypt via Tailscale e Google OAuth real).
 
 ## Comandos e resultados observados
 
 ```bash
-.venv/bin/python -m pytest -q
+.venv-wsl/bin/python -m pytest -q
 ```
 
-Resultado da execução final: **45 passed**, sem falhas. A duração observada foi aproximadamente dois segundos; pode variar em outros ambientes.
+Resultado da execução final: **61 passed** em `10.02s`, sem falhas.
 
 ```bash
-.venv/bin/python -m scripts.demonstrar_falhas
+.venv-wsl/bin/python -m scripts.demonstrar_falhas
 ```
 
 Saída observada:
@@ -24,17 +24,21 @@ PASSOU REPLAY: reenvio do mesmo frame rejeitado pelo contador.
 PASSOU FRAMING: comprimento inválido encerrou só a conexão ofensora.
 PASSOU RECONEXÃO: mesmo UUID, novas chaves; frame antigo rejeitado.
 PASSOU PINNING: certificado diferente do pin foi recusado.
+PASSOU TP4 TLS+OIDC+E2E: TLS 1.3 ativo, OIDC validado e metadados ocultos no fio.
+PASSOU TP4 SEM TLS: conexão em texto claro rejeitada pelo servidor.
+PASSOU TP4 SEM AUTH: REGISTER sem ID Token recusado no túnel TLS.
+PASSOU TP4 POLÍTICAS OIDC: token expirado, bloqueio, domínio e limite recusados.
 DEMONSTRAÇÃO CONCLUÍDA: nenhuma chave, nonce, salt ou frame foi impresso.
 ```
 
 ```bash
-.venv/bin/python -m pip check
-.venv/bin/python -m compileall -q src scripts tests
+.venv-wsl/bin/python -m pip check
+.venv-wsl/bin/python -m compileall -q src scripts tests
 ```
 
 Resultados: `No broken requirements found.` e compilação sem erros.
 
-Também foram executados a geração local da identidade e os comandos `--help` do cliente e do servidor. Os arquivos locais de identidade são ignorados pelo Git. A permissão 600 e a recusa de sobrescrita da chave privada têm teste automatizado.
+Também foram executados a geração local da identidade e os comandos `--help` do cliente e do servidor. Os arquivos locais de identidade, certificados TLS `.pem` e `.env` são ignorados pelo Git. A permissão 600 e a recusa de sobrescrita da chave privada têm teste automatizado (no Linux/WSL).
 
 ## Cobertura dos testes
 
@@ -45,9 +49,12 @@ Também foram executados a geração local da identidade e os comandos `--help` 
 | [test_handshake.py](../tests/test_handshake.py) | Pin, assinatura, vínculo ao UUID/chave do registro, controles assinados, replay/contexto de controles, persistência e permissão da identidade |
 | [test_server.py](../tests/test_server.py) | Anúncios para dois clientes, ausência de chave AES na sessão, UUID duplicado, framing inválido sem queda global, chave de baixa ordem e destinatário sem leitura durante timeout de escrita, encerramento e rejeição de framing |
 | [test_integracao.py](../tests/test_integracao.py) | Todos os pares de três clientes, bitflip/replay com continuação, reconexão com mesmo UUID, remetente falso, envios concorrentes, limite UTF-8, controle adulterado, limite de clientes e política de logs |
-| [test_cli.py](../tests/test_cli.py) | Cliente em subprocesso envia/recebe/lista/sai; saída automática se servidor cai; servidor real encerra por SIGINT com cliente ativo |
+| [test_cli.py](../tests/test_cli.py) | Cliente em subprocesso envia/recebe/lista/sai; saída automática se servidor cai; servidor real encerra por SIGINT com cliente ativo; validação prévia de `--cert` antes do login OAuth |
+| [test_tls.py](../tests/test_tls.py) | Handshake TLS 1.3 com verificação de CA/hostname (incluindo extensões X.509 modernas), rejeição de hostname incorreto e recusa de TLS 1.2 |
+| [test_auth.py](../tests/test_auth.py) | PKCE `S256`, construção da URL OAuth Google, callback local + troca de código, validação JWKS (`iss`, `aud`, `exp`, `iat`, `nonce`, `email_verified`) e políticas de autorização |
+| [test_tp4_integracao.py](../tests/test_tp4_integracao.py) | Fluxo completo TLS 1.3 + OIDC + E2E, rejeição sem `AUTH`, rejeição de token expirado/bloqueado, limite de conexões por usuário, rejeição sem TLS e ausência de segredos/tokens em logs |
 
-A suíte contém 45 casos após expansão dos testes parametrizados. O teste de compatibilidade da derivação compara a composição Extract/Expand do projeto com a API HKDF completa usando o segredo conhecido do vetor público da [RFC 7748, seção 6.1](https://www.rfc-editor.org/rfc/rfc7748.html#section-6.1). Esses valores são dados públicos de teste, nunca chaves das sessões executadas.
+A suíte contém 61 casos após expansão dos testes parametrizados e adição do TP4. O teste de compatibilidade da derivação compara a composição Extract/Expand do projeto com a API HKDF completa usando o segredo conhecido do vetor público da [RFC 7748, seção 6.1](https://www.rfc-editor.org/rfc/rfc7748.html#section-6.1). Esses valores são dados públicos de teste, nunca chaves das sessões executadas.
 
 ## Correspondência com os quatro mínimos do enunciado
 
@@ -66,8 +73,7 @@ A revisão também reproduziu um bloqueio quando o destinatário deixa de ler: `
 
 ## Limites da validação
 
-- Testado localmente em Linux; macOS e Windows não foram executados. A CLI foi projetada para terminal Linux/macOS.
+- Testado localmente em Linux/WSL; macOS não foi executado e a CLI interativa (`connect_read_pipe`) é voltada para terminal Linux/macOS/WSL.
 - Não foram realizados auditoria independente, teste de carga prolongado nem prova formal de segurança.
 - O teste de logs verifica os caminhos exercitados; as chamadas de logging também foram revisadas no código.
-- Não foi simulada autenticação pessoal dos clientes nem defesa contra servidor malicioso: essas garantias não fazem parte do protocolo implementado.
-- O certificado autoassinado e as decisões sobre salt/serialização/controles estão documentados em [protocolo.md](protocolo.md).
+- O certificado RSA autoassinado permanece apenas para defesa em profundidade (pinning do TP3); a camada de transporte TLS 1.3 usa certificado Let's Encrypt validado pela cadeia padrão do sistema operacional em produção. As decisões sobre salt/serialização/controles e fluxo OIDC estão documentadas em [protocolo.md](protocolo.md).

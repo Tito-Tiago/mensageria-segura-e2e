@@ -1,26 +1,26 @@
-# Relay no servidor via Tailscale
+# Relay no servidor via Tailscale (TP4: TLS 1.3 + Google OIDC)
 
 ## Acesso dos clientes
 
-O relay está configurado no servidor Debian em `100.104.35.32:8888`.
-Escuta somente nesse endereço Tailscale, não nas interfaces públicas.
-Cada computador precisa estar conectado ao Tailscale e autorizado a acessar
-esse servidor e porta pelas regras da rede.
+O servidor pode rodar tanto no Debian remoto quanto localmente no PC (Windows + WSL) dentro da sua rede Tailscale com **MagicDNS** e **HTTPS Certificates** habilitados.
 
-Na raiz do projeto, execute em cada terminal cliente:
+Na raiz do projeto, configure `.env` a partir de `.env.example` (com `SERVER_HOST` igual ao hostname DNS `*.ts.net` do servidor, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` e `SERVER_PINNED_CERT`) e execute em cada terminal cliente:
 
 ```bash
-.venv/bin/python -m src.client.main --host 100.104.35.32 --port 8888 --cert certs/server-remoto.crt
+.venv/bin/python -m src.client.main
 ```
 
-Distribua previamente somente `certs/server-remoto.crt`, por canal confiável.
-Neste computador, ele foi obtido por SSH e seu SHA-256 foi comparado com o
-certificado no servidor. O certificado está ignorado pelo Git: clones novos
-precisam receber uma cópia. A identidade local em `certs/server.crt` não foi
-substituída; ela continua disponível para a demonstração local.
+Ou explicitando os parâmetros:
 
-Para conversar, use `/peers`, `/to 1` e digite a mensagem. Para responder,
-selecione também o destinatário no outro cliente.
+```bash
+.venv/bin/python -m src.client.main --host MAQUINA.tailnet.ts.net --port 8888 --cert certs/server-remoto.crt
+```
+
+- **Certificado TLS (Let's Encrypt):** gerado no servidor via `tailscale cert`; o cliente usa as CAs padrão do sistema operacional (`TLS_CA_FILE` vazio) e valida `check_hostname=True` contra `SERVER_HOST`. Por isso os clientes devem conectar pelo **hostname DNS** (`*.ts.net`), não pelo IP `100.x.y.z`.
+- **Pinning RSA do TP3 (defesa em profundidade):** distribua previamente somente o certificado RSA público (`certs/server.crt` ou `certs/server-remoto.crt`) por canal confiável. Chaves privadas (`certs/server.key`, `certs/tls-privkey.pem`) e `.env` permanecem fora do Git.
+- **Uso no WSL (Windows):** caso rode os clientes no WSL apontando para o servidor no Windows, use `wsl env BROWSER="/mnt/c/Program Files/Google/Chrome/Application/chrome.exe" .venv-wsl/bin/python -m src.client.main`.
+
+Para conversar, use `/peers`, `/to 1` e digite a mensagem. Para responder, selecione também o destinatário no outro cliente.
 
 ## Instalação remota
 
@@ -35,17 +35,23 @@ selecione também o destinatário no outro cliente.
   ~/.local/bin/uv pip install --python .venv/bin/python -r requirements-dev.txt
   ```
 
-- Identidade gerada no próprio servidor: `certs/server.key` e `certs/server.crt`.
-  A chave privada tem permissão `600` e não foi copiada para este computador.
+- Identidade RSA gerada no próprio servidor: `certs/server.key` e `certs/server.crt` (permissão `600` na chave privada).
+- Certificado TLS Let's Encrypt via Tailscale (com **MagicDNS** e **HTTPS Certificates** ativos no painel):
+  ```bash
+  sudo tailscale set --operator=$USER
+  tailscale cert --cert-file certs/tls-fullchain.pem --key-file certs/tls-privkey.pem MAQUINA.tailnet.ts.net
+  chmod 600 certs/tls-privkey.pem
+  ```
+- Arquivo `.env` no servidor contendo `SERVER_HOST` (ex.: IP Tailscale `100.x.y.z` para escutar só na VPN), `SERVER_PORT=8888`, `TLS_CERT_PATH=certs/tls-fullchain.pem`, `TLS_KEY_PATH=certs/tls-privkey.pem`, `GOOGLE_CLIENT_ID` e políticas (`ALLOWED_DOMAINS`, `BLOCKED_EMAILS`, `MAX_CONNECTIONS_PER_USER`).
 - Serviço de usuário: `mensageria-segura.service`, instalado em
   `/home/server/.config/systemd/user/` a partir de
-  `deploy/mensageria-segura.service`.
+  `deploy/mensageria-segura.service`, carregando `EnvironmentFile=-%h/apps/mensageria-segura/.env`.
 - Serviço habilitado no boot, com reinício automático em caso de queda.
   O usuário remoto já tinha `Linger=yes`, permitindo execução sem sessão SSH.
 - Limite: 20 conexões simultâneas.
 
-A unit usa o caminho `%h/apps/mensageria-segura` e o IP Tailscale deste servidor.
-Se o endereço ou caminho mudar, ajuste a unit, execute
+A unit usa o caminho `%h/apps/mensageria-segura` e lê a configuração do `.env`.
+Se o endereço ou `.env` mudar, ajuste o arquivo, execute
 `systemctl --user daemon-reload` e reinicie o serviço. Se o Tailscale ainda não
 tiver subido durante o boot, o serviço tenta iniciar novamente a cada 5 segundos.
 

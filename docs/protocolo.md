@@ -1,10 +1,14 @@
-# Especificação do protocolo TP3, versão 1
+# Especificação do protocolo TP3 + TP4, versão 1
 
-Esta especificação descreve o código efetivamente implementado. O enunciado pede UUID v4, X25519 raw, RSA-PSS, HKDF-SHA256, AES-128-GCM, framing e testes de segurança; envelope, serialização RSA, controles assinados e coordenação dos pares são decisões do projeto.
+Esta especificação descreve o código efetivamente implementado para o TP3 (camada E2E e relay autenticado) e o TP4 (camada TLS 1.3 e autenticação Google OAuth 2.0 / OIDC).
 
 ## Modelo de confiança
 
-Os clientes possuem previamente uma cópia confiável do certificado autoassinado do servidor. O relay é confiável para anunciar chaves corretamente, mas não recebe chaves privadas X25519 nem chaves AES das conversas. Não há autenticação de identidades pessoais dos clientes. Um UUID é um identificador escolhido pelo cliente e único entre conexões ativas.
+- **Camada de transporte (TP4):** cliente e servidor comunicam-se exclusivamente por **TLS 1.3** (`SSLContext` com `minimum_version = maximum_version = TLSv1_3`, `CERT_REQUIRED` e `check_hostname = True`), validando certificado X.509 emitido por AC confiável (Let's Encrypt) pela cadeia padrão do sistema operacional.
+- **Identidade de usuários (TP4):** cada cliente autentica-se via Google OAuth 2.0 / OIDC (Authorization Code + PKCE `S256`) e envia seu ID Token JWT ao servidor dentro do túnel TLS antes do registro do TP3. O servidor valida a assinatura `RS256` via JWKS do Google e aplica políticas de autorização (`ALLOWED_DOMAINS`, `BLOCKED_EMAILS`, `MAX_CONNECTIONS_PER_USER`).
+- **Defesa em profundidade e E2E (TP3):** os clientes ainda mantêm uma cópia pinada do certificado RSA autoassinado do servidor (`certs/server.crt`) para autenticar `WELCOME` e controles assinados. O relay não recebe chaves privadas X25519 nem chaves AES das conversas. O UUID v4 identifica a sessão efêmera do protocolo dentro do vínculo com `google_sub` e `email`.
+
+*(O modo `--legacy-no-tp4` desativa TLS 1.3 e OIDC exclusivamente para testes de compatibilidade do TP3.)*
 
 ## Transporte
 
@@ -31,8 +35,19 @@ Um blob variável é `uint16 comprimento || bytes`. A representação assinada �
 | LEFT | 4 | Servidor → cliente | Controle assinado com UUID que saiu(16) |
 | ERROR | 5 | Servidor → cliente | Controle assinado com código de erro |
 | E2E | 6 | Cliente → servidor → cliente | Corpo cifrado descrito abaixo |
+| AUTH | 7 | Cliente → servidor | `blob(id_token_utf8) || blob(nonce_utf8)` |
+| AUTH_OK | 8 | Servidor → cliente | `blob(email_verificado_utf8)` |
 
-Depois de REGISTER, o servidor aceita apenas E2E. Mensagens inválidas, UUID duplicado ativo e chave de baixa ordem encerram a conexão ofensora. Antes de concluir o registro não existe contexto autenticado para enviar ERROR; a rejeição ocorre por desconexão.
+No modo TP4, o primeiro frame após o handshake TLS 1.3 deve ser obrigatoriamente `AUTH`. Depois de `AUTH_OK` e `REGISTER`, o servidor aceita apenas `E2E`. Mensagens inválidas, token OIDC inválido/expirado/não autorizado, UUID duplicado ativo e chave de baixa ordem encerram a conexão ofensora. Antes de concluir o registro não existe contexto autenticado para enviar `ERROR`; a rejeição ocorre por desconexão.
+
+## Autenticação OIDC (TP4)
+
+1. O cliente gera `code_verifier` aleatório, `code_challenge` (`S256`), `state` e `nonce` efêmeros (`PKCEChallenge.generate()`), abre o navegador em `https://accounts.google.com/o/oauth2/v2/auth` com `scope=openid email profile` e aguarda o callback local em `http://127.0.0.1:<porta>/callback`.
+2. Após validar `state`, troca o `code` por `id_token` em `https://oauth2.googleapis.com/token` usando `code_verifier` (e `client_secret` quando configurado para Desktop App), verificando o `nonce` localmente.
+3. Já dentro do túnel TLS 1.3, o cliente envia `AUTH (7)` com `id_token` e `nonce`.
+4. O servidor (`GoogleTokenValidator`) valida via `PyJWKClient` (`https://www.googleapis.com/oauth2/v3/certs`): algoritmo `RS256`, `exp`, `iat` (não futuro nem mais antigo que `max_token_age=3600s`), `iss` (`https://accounts.google.com` ou `accounts.google.com`), `aud == GOOGLE_CLIENT_ID`, `nonce` (quando informado), `email_verified is True`, `sub` e `email`.
+5. O servidor aplica `AuthorizationPolicy` (`BLOCKED_EMAILS`, `ALLOWED_DOMAINS`, `MAX_CONNECTIONS_PER_USER`, revalidado também sob `membership_lock` durante `REGISTER`) e responde `AUTH_OK (8)` com o e-mail verificado.
+6. No cliente, `SecureClient.auth` mantém `{"id_token", "email", "google_sub"}` em memória enquanto conectado. No servidor, `Session` associa `client_id` (UUID v4) a `google_sub` e `email`.
 
 ## Registro e WELCOME
 
@@ -107,7 +122,7 @@ Ordem de recepção: conferir tamanho/UUIDs/nonce, identificar o peer/destino, r
 
 ## Estado e concorrência
 
-- `RelayServer.sessions`: UUID → conexão, chave pública, contexto, salt de registro e contadores administrativos; sem Z/chaves AES.
+- `RelayServer.sessions`: UUID → conexão, chave pública, contexto, salt de registro, `google_sub`, `email` e contadores administrativos; sem Z/chaves AES.
 - `PeerDirectory.entries`: UUID do peer → `PeerCipher`, com chaves, IVs e contadores E2E. `public_keys` mantém as chaves públicas correspondentes.
 - Lock de membros coordena entrada/saída e anúncios; locks por conexão coordenam escritas. Controles reservam contador e escrevem sob o mesmo lock administrativo.
 - Filas do cliente são limitadas a 100 mensagens e 100 eventos. Fila de conversas cheia encerra a sessão; a fila de eventos descarta o evento mais antigo.
@@ -125,9 +140,9 @@ O cliente pode continuar após rejeitar um E2E adulterado/repetido. Controle inv
 
 ## Logs e limites das garantias
 
-Não registrar chaves privadas, Z, PRK, chaves AES, salts, nonces ou conversas. Logs permitidos: conexão/saída, UUID, tamanho e razão de rejeição. Ferramentas de teste manipulam frames apenas em memória. Vetores públicos de teste no código são identificados como tais e não são usados pelas sessões reais.
+Não registrar chaves privadas, Z, PRK, chaves AES, salts, nonces, ID Tokens ou conversas. Logs permitidos: autenticação (`email`), conexão/saída, UUID, tamanho e razão de rejeição. Ferramentas de teste manipulam frames apenas em memória. Vetores públicos de teste no código são identificados como tais e não são usados pelas sessões reais.
 
-O certificado autentica o servidor; não certifica identidades pessoais dos clientes. GCM autentica em relação à chave compartilhada, sem produzir assinatura individual ou prova de autoria perante terceiros. Um servidor malicioso que substitua chaves fica fora do modelo. IDs e padrões de tráfego permanecem visíveis.
+O certificado TLS Let's Encrypt autentica o canal de transporte e oculta metadados de rede (`AUTH`, `REGISTER`, `client_id`, `pk_C`, `salt`, tamanhos de frame); o certificado RSA pinado garante defesa em profundidade no protocolo interno. GCM autentica em relação à chave compartilhada, sem produzir assinatura individual ou prova de autoria perante terceiros. Um servidor malicioso que substitua chaves fica fora do modelo. Padrões temporais de tráfego TCP permanecem fora do escopo.
 
 Chaves efêmeras descartadas impedem que o comprometimento futuro apenas da chave RSA revele sessões passadas. Não existe ratchet por mensagem nem garantia contra comprometimento dos clientes ativos. Limpar referências em Python não garante apagar fisicamente toda cópia de memória.
 
