@@ -158,10 +158,13 @@ async def _start_wire_tap(target_host, target_port):
 
 
 async def demo_tp4():
+    """Exercita as 2 camadas do TP4 (TLS 1.3 + OIDC) offline em 4 passos."""
     client_id_oidc = 'demo-tp4.apps.googleusercontent.com'
+    # Par RSA em memória usado para assinar/validar ID Tokens RS256 sem acessar o Google.
     jwt_priv = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 
     with tempfile.TemporaryDirectory() as tmp:
+        # Preparação: gera CA/certificado TLS temporários e sobe o relay exigindo TLS 1.3 + OIDC + políticas.
         ca_path, cert_path, key_path = _demo_tls_certs(Path(tmp))
         server = RelayServer(
             ServerIdentity.generate(),
@@ -174,6 +177,7 @@ async def demo_tp4():
             ),
         )
         srv_port = await server.start(host='127.0.0.1', port=0)
+        # Proxy transparente para capturar os bytes brutos da rede (wire-tap) na conexão da Alice.
         close_tap, tap_port, sniffed = await _start_wire_tap('127.0.0.1', srv_port)
         client_tls = build_client_tls_context(ca_file=ca_path)
         clients = []
@@ -187,13 +191,13 @@ async def demo_tp4():
             return client
 
         try:
-            # 1) Troca E2E completa sobre TLS 1.3 + OIDC (passando pelo tap de rede)
+            # Passo 1 — Fluxo completo (TLS 1.3 + OIDC + E2E): Alice conecta via wire-tap e conversa com Bob.
             alice = await connect_oidc('alice@exemplo.com', 'sub-alice', port=tap_port)
             bob = await connect_oidc('bob@exemplo.com', 'sub-bob')
             await asyncio.gather(alice.wait_for_peer(bob.client_id), bob.wait_for_peer(alice.client_id))
             assert alice.writer.get_extra_info('ssl_object').version() == 'TLSv1.3'
             secret_text = 'mensagem secreta sob TLS 1.3'
-            await alice.send_message(bob.client_id, secret_text)
+            frame = await alice.send_message(bob.client_id, secret_text)
             assert (await bob.receive_message()).text == secret_text
             # 0x17 0x03 0x03 é o cabeçalho de registro TLS Application Data (envelope usado pelo TLS 1.3).
             assert b'\x17\x03\x03' in sniffed
@@ -201,9 +205,15 @@ async def demo_tp4():
             assert b'alice@exemplo.com' not in sniffed
             assert alice.client_id not in sniffed
             assert secret_text.encode() not in sniffed
+            _, _, _, _, ciphertext = parse_e2e(frame)
+            tls_pos = sniffed.rfind(b'\x17\x03\x03')
+            tls_sample = bytes(sniffed[tls_pos:tls_pos + 48]).hex()
+            print(f'  Texto original: {secret_text}', flush=True)
+            print(f'  Mensagem cifrada E2E (AES-GCM, hex): {ciphertext.hex()}', flush=True)
+            print(f'  Tráfego capturado no fio (TLS 1.3, amostra hex): {tls_sample}...', flush=True)
             print('PASSOU TP4 TLS+OIDC+E2E: TLS 1.3 ativo, OIDC validado e metadados ocultos no fio.', flush=True)
 
-            # 2) Conexão TCP pura sem TLS rejeitada
+            # Passo 2 — Sem TLS: envia texto claro direto na porta TCP e confirma rejeição imediata.
             r_raw, w_raw = await asyncio.open_connection('127.0.0.1', srv_port)
             try:
                 w_raw.write(b'GET / HTTP/1.1\r\n\r\n')
@@ -216,7 +226,7 @@ async def demo_tp4():
                 await w_raw.wait_closed()
             print('PASSOU TP4 SEM TLS: conexão em texto claro rejeitada pelo servidor.', flush=True)
 
-            # 3) Tentativa de pular AUTH e enviar REGISTER direto no túnel TLS
+            # Passo 3 — Sem AUTH: negocia TLS 1.3 válido, mas tenta pular Kind.AUTH e enviar REGISTER direto.
             r_noauth, w_noauth = await asyncio.open_connection(
                 '127.0.0.1', srv_port, ssl=client_tls, server_hostname='localhost'
             )
@@ -226,6 +236,7 @@ async def demo_tp4():
                 try:
                     await asyncio.wait_for(read_frame(r_noauth), 5)
                 except asyncio.IncompleteReadError:
+                    # Servidor encerrou a conexão ao receber REGISTER antes de autenticar via OIDC.
                     pass
                 else:
                     raise AssertionError('REGISTER sem AUTH foi aceito')
@@ -234,12 +245,12 @@ async def demo_tp4():
                 await w_noauth.wait_closed()
             print('PASSOU TP4 SEM AUTH: REGISTER sem ID Token recusado no túnel TLS.', flush=True)
 
-            # 4) Políticas OIDC e token expirado
+            # Passo 4 — Políticas OIDC: testa 4 recusas obrigatórias (expiração, bloqueio, domínio e limite).
             for args in [
-                ('expirado@exemplo.com', 'sub-exp', -120),
-                ('bloqueado@exemplo.com', 'sub-ban', 600),
-                ('externo@outro.com', 'sub-ext', 600),
-                ('alice@exemplo.com', 'sub-alice', 600),  # excede max_connections_per_user=1
+                ('expirado@exemplo.com', 'sub-exp', -120),   # ID Token expirado há 120s
+                ('bloqueado@exemplo.com', 'sub-ban', 600),   # E-mail na lista blocked_emails
+                ('externo@outro.com', 'sub-ext', 600),       # Domínio fora de allowed_domains
+                ('alice@exemplo.com', 'sub-alice', 600),     # 2ª sessão da Alice (excede max_connections_per_user=1)
             ]:
                 email, sub, exp_off = args
                 try:
