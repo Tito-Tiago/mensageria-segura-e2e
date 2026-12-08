@@ -1,7 +1,9 @@
 import asyncio
 import sys
 import uuid
+from types import SimpleNamespace
 
+import pytest
 import pytest_asyncio
 
 from src.client.connection import SecureClient
@@ -20,7 +22,7 @@ async def cli_system(tmp_path):
     async def launch():
         cid = uuid.uuid4()
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, '-m', 'src.client.main', '--port', str(port),
+            sys.executable, '-m', 'src.client.main', '--host', '127.0.0.1', '--port', str(port),
             '--cert', str(cert), '--id', str(cid), '--legacy-no-tp4',
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         processes.append(proc)
@@ -76,8 +78,8 @@ async def test_servidor_cli_ctrl_c_com_cliente_ativo(tmp_path):
     key, cert = tmp_path / 'server.key', tmp_path / 'server.crt'
     identity.save(key, cert)
     proc = await asyncio.create_subprocess_exec(
-        sys.executable, '-m', 'src.server.main', '--port', '0', '--key', str(key), '--cert', str(cert),
-        '--legacy-no-tp4',
+        sys.executable, '-m', 'src.server.main', '--host', '127.0.0.1', '--port', '0',
+        '--key', str(key), '--cert', str(cert), '--legacy-no-tp4',
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
     peer = SecureClient()
     try:
@@ -94,3 +96,29 @@ async def test_servidor_cli_ctrl_c_com_cliente_ativo(tmp_path):
             proc.kill()
             await proc.wait()
         await peer.close()
+
+
+async def test_cli_valida_cert_antes_do_oauth(tmp_path, monkeypatch):
+    from src.client import main as client_main
+    chamado = False
+
+    class FakeOAuth:
+        def __init__(self, *args, **kwargs):
+            nonlocal chamado
+            chamado = True
+
+    monkeypatch.setattr(client_main, 'GoogleOAuthClient', FakeOAuth)
+    args = SimpleNamespace(
+        id=None,
+        cert=str(tmp_path / 'inexistente.crt'),
+        legacy_no_tp4=False,
+        ca_file=None,
+        google_client_id='cid',
+        google_client_secret='',
+        callback_port=8765,
+        host='127.0.0.1',
+        port=8888,
+    )
+    with pytest.raises(FileNotFoundError):
+        await client_main.run(args)
+    assert not chamado

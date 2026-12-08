@@ -12,6 +12,7 @@ from src.client.connection import SecureClient
 from src.common.env import load_env_file
 from src.common.framing import ProtocolError
 from src.common.tls import build_client_tls_context
+from src.server.identity import validate_certificate
 
 HELP = ('/peers: listar | /to NUMERO_OU_UUID: escolher | /send NUMERO_OU_UUID TEXTO\n'
         '/id: seu UUID | /help: ajuda | /quit: sair\n'
@@ -113,6 +114,9 @@ async def run(args):
     transport = None
     tasks = []
     try:
+        # Valida o certificado pinado antes de abrir o navegador para login OAuth.
+        pinned_certificate = Path(args.cert).read_bytes()
+        validate_certificate(pinned_certificate)
         tls_context = None
         credentials = None
         if not args.legacy_no_tp4:
@@ -128,7 +132,7 @@ async def run(args):
         await client.connect(
             args.host,
             args.port,
-            Path(args.cert).read_bytes(),
+            pinned_certificate,
             tls_context=tls_context,
             auth_credentials=credentials,
         )
